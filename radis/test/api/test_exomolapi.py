@@ -161,6 +161,262 @@ def test_broadening_from_recipes_half_integer_signed_m0():
     alpha_ref, _ = broadening_from_recipes(m0_abs, jlower, jupper)
     np.testing.assert_allclose(alpha_ref, [0.08, 0.07, 0.07, 0.07, 0.06, 0.08])
 
+
+@pytest.mark.fast
+def test_broadening_from_recipes_a5():
+    """a5 (asymmetric tops): exact match on (J', Ka', Kc', J'', Ka'', Kc''),
+    overriding the other recipes only on the lines it covers, no extrapolation.
+    The a5 rows of the .broad file hold the six quantum numbers in the order
+    J', Ka', Kc', J'', Ka'', Kc'', which read_broad places in the jlower,
+    jupper, kalower, kclower, kaupper and kcupper columns"""
+    import pandas as pd
+
+    from radis.api.exomolapi import broadening_from_recipes
+
+    bdat = pd.DataFrame(
+        {
+            "code": ["a0", "a0", "a0", "a5", "a5"],
+            "alpha_ref": [0.05, 0.04, 0.03, 0.12, 0.24],
+            "n_Texp": [0.50, 0.45, 0.40, 0.70, 0.60],
+            "jlower": [0, 1, 2, 0, 1],          # a0: J''; a5: J'
+            "jupper": [np.nan, np.nan, np.nan, 0, 1],   # a5: Ka'
+            "kalower": [np.nan, np.nan, np.nan, 0, 1],  # a5: Kc'
+            "kclower": [np.nan, np.nan, np.nan, 1, 2],  # a5: J''
+            "kaupper": [np.nan, np.nan, np.nan, 1, 2],  # a5: Ka''
+            "kcupper": [np.nan, np.nan, np.nan, 2, 0],  # a5: Kc''
+        }
+    )
+    #          line 0  line 1  line 2  line 3
+    # J''      1       1       2       0
+    # J'       0       2       1       1
+    # Ka''     1       2       2       0
+    # Kc''     2       0       0       5
+    # Ka'      0       0       1       1
+    # Kc'      0       1       1       1
+    jlower = np.array([1, 1, 2, 0])
+    jupper = np.array([0, 2, 1, 1])
+    alpha_ref, n_Texp = broadening_from_recipes(
+        bdat,
+        jlower,
+        jupper,
+        ka_lower=np.array([1, 2, 2, 0]),
+        kc_lower=np.array([2, 0, 0, 5]),
+        ka_upper=np.array([0, 0, 1, 1]),
+        kc_upper=np.array([0, 1, 1, 1]),
+    )
+    # line 0: a5 (0, 0, 0, 1, 1, 2) -> 0.12/0.70
+    # line 1: no a5 entry -> a0 J''=1 -> 0.04/0.45
+    # line 2: a5 (1, 1, 1, 2, 2, 0) -> 0.24/0.60
+    # line 3: no a5 entry -> a0 J''=0 -> 0.05/0.50
+    assert alpha_ref.tolist() == [0.12, 0.04, 0.24, 0.05]
+    assert n_Texp.tolist() == [0.70, 0.45, 0.60, 0.50]
+
+
+@pytest.mark.fast
+def test_broadening_from_recipes_a5_half_integer_j():
+    """a5 with half-integer J (2J integer encoding on both sides)"""
+    import pandas as pd
+
+    from radis.api.exomolapi import broadening_from_recipes
+
+    bdat = pd.DataFrame(
+        {
+            "code": ["a0", "a5"],
+            "alpha_ref": [0.05, 0.20],
+            "n_Texp": [0.50, 0.80],
+            "jlower": [0, 1.5],            # a0: J''; a5: J'
+            "jupper": [np.nan, 0],         # a5: Ka'
+            "kalower": [np.nan, 1],        # a5: Kc'
+            "kclower": [np.nan, 0.5],      # a5: J''
+            "kaupper": [np.nan, 1],        # a5: Ka''
+            "kcupper": [np.nan, 0],        # a5: Kc''
+        }
+    )
+    #          line 0  line 1
+    # J''      0.5     0.5
+    # J'       1.5     1.5
+    # Ka''     1       2  (line 1 misses the a5 entry)
+    # Kc''     0       0
+    # Ka'      0       0
+    # Kc'      1       1
+    jlower = np.array([0.5, 0.5])
+    jupper = np.array([1.5, 1.5])
+    alpha_ref, n_Texp = broadening_from_recipes(
+        bdat,
+        jlower,
+        jupper,
+        ka_lower=np.array([1, 2]),
+        kc_lower=np.array([0, 0]),
+        ka_upper=np.array([0, 0]),
+        kc_upper=np.array([1, 1]),
+    )
+    assert alpha_ref.tolist() == [0.20, 0.05]
+    assert n_Texp.tolist() == [0.80, 0.50]
+
+
+@pytest.mark.fast
+def test_broadening_from_recipes_a5_overrides_m0():
+    """a5 has the highest priority: it overrides m0 on the lines it covers"""
+    import pandas as pd
+
+    from radis.api.exomolapi import broadening_from_recipes
+
+    bdat = pd.DataFrame(
+        {
+            "code": ["a0", "a0", "m0", "a5"],
+            "alpha_ref": [0.05, 0.04, 0.11, 0.12],
+            "n_Texp": [0.50, 0.45, 0.70, 0.70],
+            "jlower": [0, 1, 1, 0],        # a0: J''; m0: m; a5: J'
+            "jupper": [np.nan, np.nan, np.nan, 0],   # a5: Ka'
+            "kalower": [np.nan, np.nan, np.nan, 0],  # a5: Kc'
+            "kclower": [np.nan, np.nan, np.nan, 1],  # a5: J''
+            "kaupper": [np.nan, np.nan, np.nan, 1],  # a5: Ka''
+            "kcupper": [np.nan, np.nan, np.nan, 2],  # a5: Kc''
+        }
+    )
+    #          line 0 (Q(1): m=1)  line 1 (R(1): m=2)
+    jlower = np.array([1, 1])
+    jupper = np.array([0, 2])
+    alpha_ref, n_Texp = broadening_from_recipes(
+        bdat,
+        jlower,
+        jupper,
+        ka_lower=np.array([1, 0]),
+        kc_lower=np.array([2, 0]),
+        ka_upper=np.array([0, 1]),
+        kc_upper=np.array([0, 0]),
+    )
+    # line 0: m0 gives 0.11/0.70, a5 (0, 0, 0, 1, 1, 2) overrides -> 0.12/0.70
+    # line 1: m=2 beyond the m0 table -> a0 J''=1 -> 0.04/0.45
+    assert alpha_ref.tolist() == [0.12, 0.04]
+    assert n_Texp.tolist() == [0.70, 0.45]
+
+
+@pytest.mark.fast
+def test_broadening_from_recipes_a5_duplicates_last_wins():
+    """Repeated a5 6-tuples: the last table row wins (as in PyExoCross)"""
+    import pandas as pd
+
+    from radis.api.exomolapi import broadening_from_recipes
+
+    bdat = pd.DataFrame(
+        {
+            "code": ["a5", "a5"],
+            "alpha_ref": [0.10, 0.20],
+            "n_Texp": [0.50, 0.90],
+            "jlower": [0, 0],
+            "jupper": [0, 0],
+            "kalower": [0, 0],
+            "kclower": [1, 1],
+            "kaupper": [1, 1],
+            "kcupper": [2, 2],
+        }
+    )
+    jlower = np.array([1, 1])
+    jupper = np.array([0, 2])
+    alpha_ref, n_Texp = broadening_from_recipes(
+        bdat,
+        jlower,
+        jupper,
+        ka_lower=np.array([1, 0]),
+        kc_lower=np.array([2, 2]),
+        ka_upper=np.array([0, 0]),
+        kc_upper=np.array([0, 0]),
+    )
+    assert alpha_ref.tolist() == [0.20, 0.07]
+    assert n_Texp.tolist() == [0.90, 0.50]
+
+
+@pytest.mark.fast
+def test_broadening_from_recipes_a5_skipped_without_k_quantum_numbers():
+    """a5 is skipped with a warning when the K quantum numbers are not
+    available; the other recipes still apply"""
+    import pandas as pd
+
+    from radis.api.exomolapi import broadening_from_recipes
+    from radis.misc.warning import AccuracyWarning
+
+    bdat = pd.DataFrame(
+        {
+            "code": ["a0", "a5"],
+            "alpha_ref": [0.05, 0.12],
+            "n_Texp": [0.50, 0.70],
+            "jlower": [0, 0],
+            "jupper": [np.nan, 0],
+            "kalower": [np.nan, 0],
+            "kclower": [np.nan, 1],
+            "kaupper": [np.nan, 1],
+            "kcupper": [np.nan, 2],
+        }
+    )
+    jlower = np.array([0])
+    jupper = np.array([0])
+    with pytest.warns(AccuracyWarning, match="a5"):
+        alpha_ref, n_Texp = broadening_from_recipes(bdat, jlower, jupper)
+    assert alpha_ref.tolist() == [0.05]
+    assert n_Texp.tolist() == [0.50]
+
+
+@pytest.mark.fast
+def test_line_k_quantum_numbers(tmp_path):
+    """a5 K quanta come from the line columns or from the cached states file,
+    or are absent (None) for molecules without Ka/Kc quantum labels"""
+    import pandas as pd
+
+    from radis.api.exomolapi import MdbExomol
+    from radis.api.hdf5 import DataFileManager
+
+    (tmp_path / "FAKE.def").write_text(
+        "EXOMOL.def # ID\n"
+        " 17.0 # Isotopologue mass (Da) and (kg)\n"
+        " 0 # Lifetime availability (1=yes, 0=no)\n"
+        " 0 # Lande g-factor availability (1=yes, 0=no)\n"
+        " 0.07 # Default value of Lorentzian half-width (in cm-1/bar)\n"
+        " 1 # No. of quanta defined\n"
+        "Ka # Quantum label 1\n"
+        " 2 # No. of quanta defined\n"
+        "Kc # Quantum label 2\n",
+        encoding="utf-8",
+    )
+
+    mdb = MdbExomol.__new__(MdbExomol)  # skip __init__
+    mdb.engine = "pytables"
+    mdb.def_file = tmp_path / "FAKE.def"
+    mdb.states_file = tmp_path / "FAKE.states.bz2"
+    mgr = DataFileManager(engine="pytables")
+    mdb.get_datafile_manager = lambda engine=None: mgr
+
+    df = pd.DataFrame({"i_lower": [0, 1], "i_upper": [1, 2]})
+
+    # No K quanta in the line dataframe nor in any cached states file
+    assert mdb._line_k_quantum_numbers(df) == (None, None, None, None)
+
+    # 1) columns of the line dataframe (skip_optional_data=False cache)
+    df_ka = df.assign(Ka_l=[0, 1], Ka_u=[1, 2], Kc_l=[0, 0], Kc_u=[1, 3])
+    ka_l, kc_l, ka_u, kc_u = mdb._line_k_quantum_numbers(df_ka)
+    assert ka_l.tolist() == [0, 1]
+    assert kc_l.tolist() == [0, 0]
+    assert ka_u.tolist() == [1, 2]
+    assert kc_u.tolist() == [1, 3]
+
+    # 2) cached states file, indexed by i_lower / i_upper
+    states = pd.DataFrame(
+        {
+            "i": [0, 1, 2],
+            "E": [0.0, 1.0, 2.0],
+            "g": [1, 1, 1],
+            "J": [0, 1, 2],
+            "Ka": [0, 1, 1],
+            "Kc": [0, 2, 3],
+        }
+    )
+    mgr.write(mgr.cache_file(mdb.states_file), states)
+    ka_l, kc_l, ka_u, kc_u = mdb._line_k_quantum_numbers(df)
+    assert ka_l.tolist() == [0, 1]
+    assert kc_l.tolist() == [0, 2]
+    assert ka_u.tolist() == [1, 1]
+    assert kc_u.tolist() == [2, 3]
+
 @pytest.mark.parametrize("engine", ["pytables", "vaex"])
 @pytest.mark.parametrize("with_trans_wavenumber", [True, False])
 def test_pickup_gE_line_positions_from_states(engine, with_trans_wavenumber):

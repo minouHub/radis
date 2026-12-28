@@ -845,25 +845,39 @@ def make_jj2b(bdat, j2alpha_ref_def, j2n_Texp_def, jupper_max=None, output="pyta
 
 
 def broadening_from_recipes(
-    bdat, jlower, jupper, alpha_ref_default=0.07, n_Texp_default=0.5
+    bdat,
+    jlower,
+    jupper,
+    alpha_ref_default=0.07,
+    n_Texp_default=0.5,
+    ka_lower=None,
+    kc_lower=None,
+    ka_upper=None,
+    kc_upper=None,
 ):
     """Lorentzian HWHM (alpha_ref) and temperature exponent (n_Texp) of each line
     from the recipes of an ExoMol .broad file (ExoMol 2024 release, Table 13).
 
     Recipes are layered as in PyExoCross: a0 (J''), then a1 (J'', J') and m0 (|m|,
     with m = -J'' for P, J'' for Q and J'' + 1 for R branch lines) wherever their
-    tables have an entry. The ExoMol 2024 specification tabulates m0 against |m|,
+    tables have an entry, and finally a5 (J', Ka', Kc', J'', Ka'', Kc'') for
+    asymmetric tops, which overrides the other recipes on the lines it covers.
+    The ExoMol 2024 specification tabulates m0 against |m|,
     but older files (e.g. most ``__air.broad`` files, such as 27Al-1H__air.broad)
     tabulate the signed m, with different P and R branch values: if the table has
     a negative m, lines are looked up by signed m. J'' beyond the a0 table get the
     values of its largest J''; without a0 or a1, m beyond the m0 table get the
-    values of its largest (or, for signed tables, smallest) m. m1 (|m|, K'') needs
-    K'', which is not loaded, and is skipped.
+    values of its largest (or, for signed tables, smallest) m. a5 and m1 (|m|,
+    K'') need the K quantum numbers of the lines; m1 is skipped (K'' is not
+    loaded), and a5 is skipped with a warning when ka_lower, kc_lower, ka_upper
+    or kc_upper is None.
 
     Args:
         bdat: .broad data given by exomolapi.read_broad (pandas)
         jlower, jupper: J'' and J' of each line
         alpha_ref_default, n_Texp_default: values for lines no recipe covers
+        ka_lower, kc_lower, ka_upper, kc_upper: Ka'' , Kc'', Ka', Kc' of each
+            line (a5 recipe only); None = not available
     Returns:
         alpha_ref, n_Texp: arrays, one value per line
     """
@@ -942,6 +956,64 @@ def broadening_from_recipes(
             )
         used.append("m0")
 
+    if (codes == "a5").any():
+        if ka_lower is None or kc_lower is None or ka_upper is None or kc_upper is None:
+            warnings.warn(
+                AccuracyWarning(
+                    "The a5 broadening recipe (J', Ka', Kc', J'', Ka'', Kc'') is "
+                    "skipped: the K quantum numbers of the lines are not available. "
+                    + ("Using " + ", ".join(used) + " instead." if used else "")
+                )
+            )
+        else:
+            # a5 (asymmetric tops, e.g. SO2): exact match on the 6-tuple
+            # (J', Ka', Kc', J'', Ka'', Kc'') only, no extrapolation, as in
+            # PyExoCross. Applied after the other recipes, so it has the
+            # highest priority and overrides them on the lines it covers.
+            # The a5 rows of the .broad file hold, after code, alpha_ref and
+            # n_Texp, the six quantum numbers in the order J', Ka', Kc', J'',
+            # Ka'', Kc'' (ExoMol 2024, Table 13), which read_broad places in
+            # the jlower, jupper, kalower, kclower, kaupper and kcupper
+            # columns.
+            a5 = bdat[codes == "a5"]
+            table = pd.DataFrame(
+                {
+                    "jp2": np.rint(2 * a5["jlower"].to_numpy(dtype=float)),
+                    "kap": np.rint(a5["jupper"].to_numpy(dtype=float)),
+                    "kcp": np.rint(a5["kalower"].to_numpy(dtype=float)),
+                    "jm2": np.rint(2 * a5["kclower"].to_numpy(dtype=float)),
+                    "kam": np.rint(a5["kaupper"].to_numpy(dtype=float)),
+                    "kcm": np.rint(a5["kcupper"].to_numpy(dtype=float)),
+                    "alpha_ref": a5["alpha_ref"].to_numpy(dtype=float),
+                    "n_Texp": a5["n_Texp"].to_numpy(dtype=float),
+                }
+            ).dropna()
+            if len(table):
+                qcols = ["jp2", "kap", "kcp", "jm2", "kam", "kcm"]
+                # Repeated (J', Ka', Kc', J'', Ka'', Kc'') rows: the last one wins
+                table = table.drop_duplicates(subset=qcols, keep="last")
+                tidx = pd.MultiIndex.from_arrays(
+                    list(table[qcols].to_numpy().T.astype(np.int64))
+                )
+                tvals = table.set_index(tidx)[["alpha_ref", "n_Texp"]].to_numpy()
+                pos = tidx.get_indexer(
+                    pd.MultiIndex.from_arrays(
+                        [
+                            np.rint(2 * jupper).astype(np.int64),
+                            np.rint(ka_upper).astype(np.int64),
+                            np.rint(kc_upper).astype(np.int64),
+                            np.rint(2 * jlower).astype(np.int64),
+                            np.rint(ka_lower).astype(np.int64),
+                            np.rint(kc_lower).astype(np.int64),
+                        ]
+                    )
+                )
+                found = pos >= 0
+                if found.any():
+                    alpha_ref[found] = tvals[pos[found], 0]
+                    n_Texp[found] = tvals[pos[found], 1]
+            used.append("a5")
+
     if (codes == "m1").any():
         warnings.warn(
             AccuracyWarning(
@@ -949,7 +1021,7 @@ def broadening_from_recipes(
                 "K''. " + ("Using " + ", ".join(used) + " instead." if used else "")
             )
         )
-    others = sorted(set(codes) - {"a0", "a1", "m0", "m1"})
+    others = sorted(set(codes) - {"a0", "a1", "m0", "m1", "a5"})
     if others:
         warnings.warn(
             f"The broadening file contains broadening codes {others} that are NOT "
@@ -1772,6 +1844,88 @@ class MdbExomol(DatabaseManager):
                         mgr.cache_file(trans_file), NU_LINES_SOURCE_METADATA
                     )
 
+    def _line_k_quantum_numbers(self, df):
+        """Ka'', Kc'', Ka' and Kc' of each line, for the a5 broadening recipe.
+
+        The K quantum numbers are read from the line dataframe (transition
+        caches built with ``skip_optional_data=False`` hold them as
+        ``<label>_l`` / ``<label>_u`` columns) or, failing that, from the
+        cached states file, indexed by i_lower and i_upper.
+
+        Parameters
+        ----------
+        df: line dataframe (as in set_broadening_coef)
+
+        Returns
+        -------
+        (ka_lower, kc_lower, ka_upper, kc_upper): float arrays, one value per
+        line; (None, None, None, None) when the K quantum numbers are not
+        available (molecules without Ka/Kc quantum labels in the .def file,
+        or caches built with the default ``skip_optional_data=True``).
+        """
+        if not os.path.exists(self.def_file):
+            return None, None, None, None
+        dic_def = read_def(self.def_file)
+        labels = {str(q).strip().lower(): q for q in dic_def["quantum_labels"]}
+        ka, kc = labels.get("ka"), labels.get("kc")
+        if ka is None or kc is None:
+            return None, None, None, None
+
+        def find(columns, name):
+            for c in columns:
+                if str(c).strip().lower() == name:
+                    return c
+            return None
+
+        # 1) columns of the line dataframe
+        cols = [
+            find(df.columns, ka.lower() + "_l"),
+            find(df.columns, kc.lower() + "_l"),
+            find(df.columns, ka.lower() + "_u"),
+            find(df.columns, kc.lower() + "_u"),
+        ]
+        if None not in cols:
+            return tuple(np.asarray(df[c].values, dtype=float) for c in cols)
+
+        # 2) cached states file, indexed by i_lower / i_upper
+        mgr = self.get_datafile_manager()
+        states_cache = mgr.cache_file(self.states_file)
+        if not states_cache.exists():
+            return None, None, None, None
+        if "i_lower" not in df.columns or "i_upper" not in df.columns:
+            return None, None, None, None
+        states = mgr.read(states_cache)
+        st_ka = find(states.columns, ka.lower())
+        st_kc = find(states.columns, kc.lower())
+        if st_ka is None or st_kc is None:
+            return None, None, None, None
+        i_states = np.asarray(states["i"].values, dtype=int)
+        if (
+            i_states.min() < 0
+            or i_states.max() >= len(i_states)
+            or len(np.unique(i_states)) != len(i_states)
+        ):
+            return None, None, None, None
+        i_lower = np.asarray(df["i_lower"].values, dtype=int)
+        i_upper = np.asarray(df["i_upper"].values, dtype=int)
+        if (
+            i_lower.min() < 0
+            or i_lower.max() >= len(i_states)
+            or i_upper.min() < 0
+            or i_upper.max() >= len(i_states)
+        ):
+            return None, None, None, None
+        pos = np.empty(len(i_states), dtype=int)
+        pos[i_states] = np.arange(len(i_states))
+        ka_arr = np.asarray(states[st_ka].values, dtype=float)
+        kc_arr = np.asarray(states[st_kc].values, dtype=float)
+        return (
+            ka_arr[pos[i_lower]],
+            kc_arr[pos[i_lower]],
+            ka_arr[pos[i_upper]],
+            kc_arr[pos[i_upper]],
+        )
+
     def set_broadening_coef(
         self,
         df,
@@ -1817,12 +1971,19 @@ class MdbExomol(DatabaseManager):
             if self.verbose:
                 print("Broadening codes:", sorted(set(bdat["code"].astype(str))))
 
+            # a5 recipe (asymmetric tops): K quantum numbers of the lines, or
+            # None when unavailable (a5 is then skipped with a warning)
+            ka_lower, kc_lower, ka_upper, kc_upper = self._line_k_quantum_numbers(df)
             self.alpha_ref, self.n_Texp = broadening_from_recipes(
                 bdat,
                 np.asarray(df["jlower"].values),
                 np.asarray(df["jupper"].values),
                 alpha_ref_default=self.alpha_ref_def,
                 n_Texp_default=self.n_Texp_def,
+                ka_lower=ka_lower,
+                kc_lower=kc_lower,
+                ka_upper=ka_upper,
+                kc_upper=kc_upper,
             )
         else:
             if not os.path.exists(file):
